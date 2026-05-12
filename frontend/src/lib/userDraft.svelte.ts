@@ -42,6 +42,17 @@ export type UserDraftUseOptions<V> = UserDraftOptions & {
 	defaultValue?: V
 }
 
+export type UserDraftListOptions = UserDraftOptions & {
+	itemKinds?: UserDraftItemKind[]
+}
+
+export type UserDraftListEntry<V = unknown> = {
+	workspace: string
+	itemKind: UserDraftItemKind
+	path: string
+	value: V
+}
+
 /**
  * Snapshot of the remote item's freshness at the moment the local draft was
  * written. Used by editor routes to detect that the remote has moved on
@@ -69,6 +80,9 @@ type DraftState<V> = { val: StoredDraft<V> | undefined }
 type DraftEntry = {
 	count: number
 	state: DraftState<unknown>
+	workspace: string
+	itemKind: UserDraftItemKind
+	path: string
 }
 
 const entries = new Map<string, DraftEntry>()
@@ -196,6 +210,45 @@ function mapKey(workspace: string, itemKind: UserDraftItemKind, path: string): s
 
 function localStorageKey(workspace: string, itemKind: UserDraftItemKind, path: string): string {
 	return `userdraft/w/${workspace}/${itemKind}/${path}`
+}
+
+function clone<T>(value: T): T {
+	return structuredClone($state.snapshot(value)) as T
+}
+
+function listLocalStorageDrafts(
+	workspace: string,
+	itemKinds: Set<UserDraftItemKind> | undefined
+): Map<string, UserDraftListEntry> {
+	const drafts = new Map<string, UserDraftListEntry>()
+	if (typeof localStorage === 'undefined') return drafts
+
+	const prefix = `userdraft/w/${workspace}/`
+	for (let i = 0; i < localStorage.length; i++) {
+		const key = localStorage.key(i)
+		if (!key?.startsWith(prefix)) continue
+
+		const rest = key.slice(prefix.length)
+		const separator = rest.indexOf('/')
+		if (separator === -1) continue
+
+		const itemKind = rest.slice(0, separator) as UserDraftItemKind
+		if (itemKinds && !itemKinds.has(itemKind)) continue
+
+		const path = rest.slice(separator + 1)
+		const stored = readPersisted<unknown>(key)
+		const value = unwrap(stored)
+		if (value === undefined) continue
+
+		drafts.set(mapKey(workspace, itemKind, path), {
+			workspace,
+			itemKind,
+			path,
+			value: clone(value)
+		})
+	}
+
+	return drafts
 }
 
 export type UserDraftHandle<V> = {
@@ -332,6 +385,29 @@ export const UserDraft = {
 		return readPersisted(localStorageKey(ws, itemKind, path)) !== undefined
 	},
 
+	list(opts?: UserDraftListOptions): UserDraftListEntry[] {
+		const ws = resolveWorkspace(opts)
+		const itemKinds = opts?.itemKinds ? new Set(opts.itemKinds) : undefined
+		const drafts = listLocalStorageDrafts(ws, itemKinds)
+
+		for (const [key, entry] of entries) {
+			if (entry.workspace !== ws) continue
+			if (itemKinds && !itemKinds.has(entry.itemKind)) continue
+
+			const value = unwrap(entry.state.val as StoredDraft<unknown> | undefined)
+			if (value === undefined) continue
+
+			drafts.set(key, {
+				workspace: ws,
+				itemKind: entry.itemKind,
+				path: entry.path,
+				value: clone(value)
+			})
+		}
+
+		return Array.from(drafts.values())
+	},
+
 	remove(itemKind: UserDraftItemKind, path: string, opts?: UserDraftOptions): void {
 		const ws = resolveWorkspace(opts)
 		try {
@@ -363,7 +439,7 @@ export const UserDraft = {
 						// user actually changes it afterwards.
 						{ saveInitialValue: false }
 					)
-			entry = { count: 1, state }
+			entry = { count: 1, state, workspace: ws, itemKind, path }
 			entries.set(mk, entry)
 		} else {
 			entry.count++
